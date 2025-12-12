@@ -5,28 +5,50 @@ final supabase = Supabase.instance.client;
 
 class NotesPage extends StatefulWidget {
   const NotesPage({super.key});
+
   @override
   State<NotesPage> createState() => _NotesPageState();
 }
 
 class _NotesPageState extends State<NotesPage> {
-  late final Stream<List<Map<String, dynamic>>> _notesStream;
+  Stream<List<Map<String, dynamic>>>? _notesStream;
+  String? _userId;
 
   @override
   void initState() {
     super.initState();
-    final uid = supabase.auth.currentUser!.id;
+
+    // Проверяем текущую сессию
+    final user = supabase.auth.currentUser;
+    if (user != null) {
+      _userId = user.id;
+      _initNotesStream(user.id);
+    }
+
+    // Подписка на изменения состояния авторизации
+    supabase.auth.onAuthStateChange.listen((data) {
+      final sessionUser = data.session?.user;
+      if (sessionUser != null && mounted) {
+        setState(() {
+          _userId = sessionUser.id;
+          _initNotesStream(sessionUser.id);
+        });
+      }
+    });
+  }
+
+  void _initNotesStream(String uid) {
     _notesStream = supabase
         .from('notes')
         .stream(primaryKey: ['id'])
-        .eq('user_id', uid) // фильтр по владельцу
+        .eq('user_id', uid)
         .order('created_at', ascending: false);
   }
 
   Future<void> _createNote(String title, String content) async {
-    final uid = supabase.auth.currentUser!.id;
+    if (_userId == null) return;
     await supabase.from('notes').insert({
-      'user_id': uid,
+      'user_id': _userId!,
       'title': title,
       'content': content,
       'updated_at': DateTime.now().toIso8601String(),
@@ -51,6 +73,7 @@ class _NotesPageState extends State<NotesPage> {
   void _openCreateDialog() {
     final titleCtrl = TextEditingController();
     final contentCtrl = TextEditingController();
+
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
@@ -87,6 +110,11 @@ class _NotesPageState extends State<NotesPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_userId == null || _notesStream == null) {
+      // Если пользователь не вошёл — показываем индикатор
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Supabase Notes'),
@@ -95,6 +123,7 @@ class _NotesPageState extends State<NotesPage> {
             icon: const Icon(Icons.logout),
             onPressed: () async {
               await supabase.auth.signOut();
+              if (mounted) setState(() => _userId = null);
             },
           ),
         ],
@@ -106,13 +135,18 @@ class _NotesPageState extends State<NotesPage> {
       body: StreamBuilder<List<Map<String, dynamic>>>(
         stream: _notesStream,
         builder: (context, snapshot) {
-          if (snapshot.hasError)
+          if (snapshot.hasError) {
             return const Center(child: Text('Ошибка загрузки'));
-          if (!snapshot.hasData)
+          }
+          if (!snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
+          }
+
           final notes = snapshot.data!;
-          if (notes.isEmpty)
+          if (notes.isEmpty) {
             return const Center(child: Text('Пока нет заметок'));
+          }
+
           return ListView.separated(
             padding: const EdgeInsets.all(12),
             itemCount: notes.length,
